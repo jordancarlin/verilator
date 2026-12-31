@@ -24,5 +24,11 @@ coverage_covergroup_common.run(
         "9",
         "--no-json-ids",
         "--debug-self-test",
+        "--stats",
     ],
 )
+
+test.file_grep(test.stats, r'Covergroup, embedded covergroups sharing a type\s+(\d+)', 1)
+# A covergroup sharing a type keeps its own source lines
+test.file_grep(test.coverage_filename,
+               r'\x01l\x02561\x01n\x0232\x01B\x02lo\x01h\x02\$unit::SharedMonitor::two_cg\.cp\.lo')

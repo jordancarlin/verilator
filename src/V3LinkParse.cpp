@@ -69,6 +69,7 @@ class LinkParseVisitor final : public VNVisitor {
     AstCoverpoint* m_coverpointp = nullptr;  // Current coverpoint
     AstCoverCross* m_crossp = nullptr;  // Current cross
     std::map<string, const AstCoverpoint*> m_coverpoints;  // Current covergroup's, by name
+    const bool m_shareCovergroups;  // Whether embedded covergroups may share a class
     int m_anonUdpId = 0;  // Counter for anonymous UDP instances
     int m_coverpointNum = 0;  // Counter for unnamed coverpoints within current covergroup
     int m_genblkAbove = 0;  // Begin block number of if/case/for above
@@ -83,6 +84,7 @@ class LinkParseVisitor final : public VNVisitor {
 
     // STATE - Statistic tracking
     VDouble0 m_statModules;  // Number of modules seen
+    VDouble0 m_statSharedCovergroups;  // Number of covergroups sharing an earlier one's type
 
     // METHODS
     void cleanFileline(AstNode* nodep) {
@@ -975,6 +977,7 @@ class LinkParseVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_portDups);
         collectPorts(nodep->stmtsp());
 
+        if (m_shareCovergroups && VN_IS(nodep, Class)) shareCovergroups(nodep);
         iterateChildren(nodep);
         if (AstModule* const modp = VN_CAST(nodep, Module)) {
             modp->hasGenericIface(m_moduleWithGenericIface);
@@ -1820,11 +1823,75 @@ class LinkParseVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
 
+    // Text that is the same for two parse trees only if they are the same, apart from the
+    // name of top node 'nodep' and their source lines, which differ by the same amount
+    static void sameTreeKey(const AstNode* nodep, std::ostream& os, bool top, int topLine) {
+        for (; nodep; nodep = nodep->nextp()) {
+            const FileLine* const flp = nodep->fileline();
+            os << '(' << nodep->typeName() << ' ' << (top ? "" : nodep->name()) << ' '
+               << flp->filename() << ':' << flp->lineno() - topLine << ':' << flp->firstColumn()
+               << ' ';
+            nodep->dumpJson(os);
+            for (const AstNode* const opp :
+                 {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+                sameTreeKey(opp, os, false, topLine);
+                os << '|';
+            }
+            os << ')';
+            if (top) break;
+        }
+    }
+
+    // An embedded covergroup is the anonymous type of its instance variable, so covergroups of
+    // a class that declare the same coverage share one type: remove all but the first, and
+    // retype their variables.  V3Covergroup names the coverage of each variable as its own.
+    void shareCovergroups(AstNodeModule* classp) {
+        std::unordered_map<std::string, const AstCovergroup*> firsts;
+        std::map<std::string, std::string> sharedNames;  // Removed covergroup -> first
+        for (AstNode *itemp = classp->stmtsp(), *nextp; itemp; itemp = nextp) {
+            nextp = itemp->nextp();
+            AstCovergroup* const cgp = VN_CAST(itemp, Covergroup);
+            if (!cgp || cgp->eventp()) continue;
+            std::ostringstream key;
+            sameTreeKey(cgp, key, true, cgp->fileline()->lineno());
+            const auto pair = firsts.emplace(key.str(), cgp);
+            // A duplicate name is an error that V3LinkDot reports
+            if (pair.second || pair.first->second->name() == cgp->name()) continue;
+            sharedNames.emplace(cgp->name(), pair.first->second->name());
+            ++m_statSharedCovergroups;
+            VL_DO_DANGLING(pushDeletep(cgp->unlinkFrBack()), cgp);
+        }
+        for (AstNode* const itemp : classp->stmtspList()) {
+            AstVar* const varp = VN_CAST(itemp, Var);
+            if (!varp || !varp->embeddedCovergroup()) continue;
+            AstRefDType* const refp = VN_AS(varp->childDTypep(), RefDType);
+            const auto it = sharedNames.find(refp->name());
+            if (it != sharedNames.end()) refp->name(it->second);
+        }
+    }
+
+    // Shared covergroups have one static type: no get_coverage() or type_option for each, and
+    // one $typename.  Under --protect-ids the type names are constants.
+    static bool shareCovergroupsOk(AstNetlist* rootp) {
+        if (v3Global.opt.protectIds()) return false;
+        return !rootp->exists([](const AstNode* nodep) {
+            if (const AstAttrOf* const attrp = VN_CAST(nodep, AttrOf)) {
+                if (attrp->attrType() == VAttrType::TYPENAME) return true;
+            }
+            return nodep->name() == "get_coverage" || nodep->name() == "type_option";
+        });
+    }
+
 public:
     // CONSTRUCTORS
-    explicit LinkParseVisitor(AstNetlist* rootp) { iterate(rootp); }
+    explicit LinkParseVisitor(AstNetlist* rootp)
+        : m_shareCovergroups{shareCovergroupsOk(rootp)} {
+        iterate(rootp);
+    }
     ~LinkParseVisitor() override {
         V3Stats::addStatSum(V3Stats::STAT_SOURCE_MODULES, m_statModules);
+        V3Stats::addStat("Covergroup, embedded covergroups sharing a type",
+                         m_statSharedCovergroups);
     }
 };
 

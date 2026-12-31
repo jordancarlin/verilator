@@ -547,6 +547,42 @@ class MultipleMonitor;
   endfunction
 endclass
 
+// Embedded covergroups that declare the same coverage, each with its own name and lines
+class SharedMonitor;
+  bit [3:0] value;
+
+  covergroup one_cg;
+    cp: coverpoint value {bins lo = {[0 : 7]}; bins hi = {[8 : 15]};}
+    cp_odd: coverpoint value[0];
+    cp_x_odd: cross cp, cp_odd;
+  endgroup
+
+  covergroup two_cg;
+    cp: coverpoint value {bins lo = {[0 : 7]}; bins hi = {[8 : 15]};}
+    cp_odd: coverpoint value[0];
+    cp_x_odd: cross cp, cp_odd;
+  endgroup
+
+  covergroup other_cg;
+    cp: coverpoint value {bins lo = {[0 : 7]}; bins hi = {[8 : 14]};}
+    cp_odd: coverpoint value[0];
+    cp_x_odd: cross cp, cp_odd;
+  endgroup
+
+  function new();
+    one_cg = new;
+    two_cg = new;
+    other_cg = new;
+  endfunction
+
+  function void observe(bit [3:0] v);
+    value = v;
+    one_cg.sample();
+    if (v < 8) two_cg.sample();
+    other_cg.sample();
+  endfunction
+endclass
+
 class NestedContainer;
   protected static bit [3:0] static_value;
   bit [3:0] value;
@@ -616,6 +652,7 @@ module t;
   StaticMonitor static_mon;
   StaticOnlyMonitor static_only_mon;
   MultipleMonitor multiple_mon;
+  SharedMonitor shared_mon;
   NestedContainer nested_container;
   NestedContainer::NestedMonitor nested_mon;
   UnconstructedMonitor unconstructed_mon;
@@ -645,6 +682,7 @@ module t;
     static_mon = new;
     static_only_mon = new;
     multiple_mon = new;
+    shared_mon = new;
     nested_container = new;
     nested_mon = new(nested_container);
     unconstructed_mon = new;
@@ -674,8 +712,12 @@ module t;
       static_mon.observe(i[3:0]);
       static_only_mon.observe(i[3:0]);
       multiple_mon.observe(i[3:0], 15 - i[3:0]);
+      shared_mon.observe(i[3:0]);
       nested_mon.observe(i[3:0]);
     end
+
+    `checkd(int'(shared_mon.one_cg.get_inst_coverage()), 100);
+    `checkd(int'(shared_mon.two_cg.get_inst_coverage()), 67);
 
     vector_clock_mon.observe(3'b010, 4'hf);
     vector_clock_mon.observe(3'b011, 4'h1);

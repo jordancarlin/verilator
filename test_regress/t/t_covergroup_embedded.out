@@ -160,6 +160,30 @@ $unit::ParameterizedMonitor::cov_param.cp2.auto_6: 1
 $unit::ParameterizedMonitor::cov_param.cp2.auto_7: 1
 $unit::ParameterizedMonitor::cov_param.cp2.auto_8: 1
 $unit::ParameterizedMonitor::cov_param.cp2.auto_9: 1
+$unit::SharedMonitor::one_cg.cp.hi: 8
+$unit::SharedMonitor::one_cg.cp.lo: 8
+$unit::SharedMonitor::one_cg.cp_odd.auto_0: 8
+$unit::SharedMonitor::one_cg.cp_odd.auto_1: 8
+$unit::SharedMonitor::one_cg.cp_x_odd.<hi,auto_0> [cross]: 4
+$unit::SharedMonitor::one_cg.cp_x_odd.<hi,auto_1> [cross]: 4
+$unit::SharedMonitor::one_cg.cp_x_odd.<lo,auto_0> [cross]: 4
+$unit::SharedMonitor::one_cg.cp_x_odd.<lo,auto_1> [cross]: 4
+$unit::SharedMonitor::other_cg.cp.hi: 7
+$unit::SharedMonitor::other_cg.cp.lo: 8
+$unit::SharedMonitor::other_cg.cp_odd.auto_0: 8
+$unit::SharedMonitor::other_cg.cp_odd.auto_1: 8
+$unit::SharedMonitor::other_cg.cp_x_odd.<hi,auto_0> [cross]: 4
+$unit::SharedMonitor::other_cg.cp_x_odd.<hi,auto_1> [cross]: 3
+$unit::SharedMonitor::other_cg.cp_x_odd.<lo,auto_0> [cross]: 4
+$unit::SharedMonitor::other_cg.cp_x_odd.<lo,auto_1> [cross]: 4
+$unit::SharedMonitor::two_cg.cp.hi: 0
+$unit::SharedMonitor::two_cg.cp.lo: 8
+$unit::SharedMonitor::two_cg.cp_odd.auto_0: 4
+$unit::SharedMonitor::two_cg.cp_odd.auto_1: 4
+$unit::SharedMonitor::two_cg.cp_x_odd.<hi,auto_0> [cross]: 0
+$unit::SharedMonitor::two_cg.cp_x_odd.<hi,auto_1> [cross]: 0
+$unit::SharedMonitor::two_cg.cp_x_odd.<lo,auto_0> [cross]: 4
+$unit::SharedMonitor::two_cg.cp_x_odd.<lo,auto_1> [cross]: 4
 $unit::StaticMonitor::static_cg.cp_instance.hi: 8
 $unit::StaticMonitor::static_cg.cp_instance.lo: 8
 $unit::StaticMonitor::static_cg.cp_static.hi: 8

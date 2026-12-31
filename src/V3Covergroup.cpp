@@ -268,6 +268,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     AstNodeModule* m_unitp = nullptr;  // Design unit declaring the current class, outside classes
     AstClass* m_enclosingClassp = nullptr;  // Class lexically enclosing the covergroup, if any
     AstVar* m_embeddedVarp = nullptr;  // Embedded covergroup member of m_enclosingClassp, if any
+    std::vector<AstVar*> m_embeddedVarps;  // All, more than one if they share the covergroup
+    AstVar* m_typeNameVarp = nullptr;  // Type name member, if variables share the covergroup
+    AstVar* m_lineOffsetVarp = nullptr;  // Source line offset member, likewise
     std::string m_covergroupName;  // Current covergroup's type name, see covergroupTypeName()
     AstFunc* m_sampleFuncp = nullptr;  // Current sample() function
     AstIf* m_cpGuardp = nullptr;  // Current coverpoint's iff guard, holding its sampling
@@ -1174,6 +1177,24 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         const std::string name = m_covergroupp->dtypeName(true);
         return libname == "work" ? name : libname + "." + name;
     }
+    // The type name of the embedded covergroup of instance variable 'varp', which is named as
+    // the variable
+    std::string covergroupTypeName(const AstVar* varp) const {
+        const size_t leafSize = AstNode::vpiName(m_covergroupp->embeddedCovergroupName()).size();
+        return m_covergroupName.substr(0, m_covergroupName.size() - leafSize)
+               + AstNode::vpiName(varp->name());
+    }
+
+    // A C string of 'prefix', the type name, then 'suffix', the type name being of the
+    // construction if variables share the covergroup; else 'text', the same as a constant
+    AstCExpr* typeNameText(FileLine* fl, const std::string& prefix, const std::string& suffix,
+                           const std::string& text) {
+        if (!m_typeNameVarp) return ctext(fl, quoted(text));
+        AstCExpr* const textp = ctext(fl, "(std::string{" + quoted(prefix) + "} + ");
+        textp->add(memberRef(fl, m_typeNameVarp));
+        textp->add(" + " + quoted(suffix) + ").c_str()");
+        return textp;
+    }
 
     // Emit the covergroup's instance handle member and the constructor statement that creates
     // its node in the per-context coverage registry.  Runs before any coverpoint or cross is
@@ -1187,13 +1208,12 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                                   basicDType(fl, VBasicDTypeKwd::COVERGROUP_INSTHANDLE)};
         m_covergroupp->addMembersp(m_cgInstVarp);
 
+        AstCExpr* const newInstp
+            = ctext(fl, "vlSymsp->_vm_contextp__->covergroupRegistryp()->newCovergroupInst(");
+        newInstp->add(typeNameText(fl, "", "", covergroupProtectedName()));
+        newInstp->add(m_cgMayMerge ? ", true)" : ", false)");
         m_constructorp->addStmtsp(
-            itemCall(fl, m_cgInstVarp, VCMethod::COVERGROUP_ATTACH,
-                     {ctext(fl, "vlSymsp->_vm_contextp__->covergroupRegistryp()"
-                                "->newCovergroupInst("
-                                    + quoted(covergroupProtectedName())
-                                    + (m_cgMayMerge ? ", true" : ", false") + ")")},
-                     /*usePtr=*/false)
+            itemCall(fl, m_cgInstVarp, VCMethod::COVERGROUP_ATTACH, {newInstp}, /*usePtr=*/false)
                 ->makeStmt());
         // The node reads option.weight in place, so procedural assignments take effect
         AstCExpr* const weightAddrp = new AstCExpr{fl, "&"};
@@ -1437,11 +1457,22 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     }
 
     // A 'VlFileLineDebug' argument: where the runtime reports an error about fl's construct
-    static AstCExpr* fileLineDebug(FileLine* fl) {
+    AstCExpr* fileLineDebug(FileLine* fl) {
         const std::string filename
             = VIdProtect::protectIf(fl->filename(), v3Global.opt.protectIds());
-        return ctext(fl, "VlFileLineDebug{" + quoted(filename) + ", "
-                             + std::to_string(fl->lineno()) + "}");
+        AstCExpr* const textp = ctext(fl, "VlFileLineDebug{" + quoted(filename) + ", ");
+        textp->add(lineText(fl));
+        textp->add("}");
+        return textp;
+    }
+
+    // The line of 'fl', in the covergroup of the construction if variables share the covergroup
+    AstNodeExpr* lineText(FileLine* fl) {
+        if (!m_lineOffsetVarp) return cnum(fl, static_cast<uint32_t>(fl->lineno()));
+        AstCExpr* const textp = ctext(fl, "(" + std::to_string(fl->lineno()) + " + ");
+        textp->add(memberRef(fl, m_lineOffsetVarp));
+        textp->add(")");
+        return textp;
     }
 
     // Check that an element of an array bin (bins b[] = {values/ranges}) is a two-state
@@ -1760,8 +1791,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                     itemCall(fl, cpVarp, VCMethod::COVERGROUP_ADD_SINGLE_NAMER,
                              {ctext(fl, binp->binsType().binSetEnum()), ctext(fl, quoted(name)),
                               ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), prot))),
-                              cnum(fl, static_cast<uint32_t>(fl->lineno())),
-                              cnum(fl, static_cast<uint32_t>(fl->firstColumn()))})
+                              lineText(fl), cnum(fl, static_cast<uint32_t>(fl->firstColumn()))})
                         ->makeStmt());
             }
             return stmtsp;
@@ -1770,7 +1800,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         if (!single) args.push_back(cnum(fl, static_cast<uint32_t>(count)));  // value array bin
         args.push_back(ctext(fl, quoted(VIdProtect::protectWordsIf(binp->name(), prot))));
         args.push_back(ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), prot))));
-        args.push_back(cnum(fl, static_cast<uint32_t>(fl->lineno())));
+        args.push_back(lineText(fl));
         args.push_back(cnum(fl, static_cast<uint32_t>(fl->firstColumn())));
         return itemCall(fl, cpVarp,
                         single ? VCMethod::COVERGROUP_ADD_SINGLE_NAMER
@@ -2003,7 +2033,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         const bool prot = v3Global.opt.protectIds();
         args.push_back(ctext(fl, quoted(VIdProtect::protectWordsIf(binp->name(), prot))));
         args.push_back(ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), prot))));
-        args.push_back(cnum(fl, static_cast<uint32_t>(fl->lineno())));
+        args.push_back(lineText(fl));
         args.push_back(cnum(fl, static_cast<uint32_t>(fl->firstColumn())));
         m_constructorp->addStmtsp(
             itemCall(fl, cpVarp,
@@ -2576,11 +2606,11 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         const bool prot = v3Global.opt.protectIds();
         const std::string hier
             = VIdProtect::protectWordsIf(m_covergroupName + "." + coverpointp->name(), prot);
-        m_constructorp->addStmtsp(
-            itemCall(fl, cpVarp, VCMethod::COVERGROUP_INIT,
-                     {ctext(fl, quoted(hier)), cnum(fl, static_cast<uint32_t>(atLeastValue)),
-                      cnum(fl, static_cast<uint32_t>(idx))})
-                ->makeStmt());
+        m_constructorp->addStmtsp(itemCall(fl, cpVarp, VCMethod::COVERGROUP_INIT,
+                                           {typeNameText(fl, "", "." + coverpointp->name(), hier),
+                                            cnum(fl, static_cast<uint32_t>(atLeastValue)),
+                                            cnum(fl, static_cast<uint32_t>(idx))})
+                                      ->makeStmt());
         for (AstNodeStmt* const nsp : namerStmts) m_constructorp->addStmtsp(nsp);
         if (dynamic) {
             m_constructorp->addStmtsp(
@@ -2609,7 +2639,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             m_constructorp->addStmtsp(
                 itemCall(fl, cpVarp, VCMethod::COVERGROUP_REGISTER_BINS,
                          {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"),
-                          ctext(fl, quoted(page)),
+                          typeNameText(fl, "v_covergroup/", "", page),
                           cnum(fl, itemDatabaseWeight(coverpointp->optionsp())),
                           cnum(fl, m_cgTypeWeight),
                           m_cgMergeInstances
@@ -3620,7 +3650,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                      {ctext(fl, "{" + dims + "}"), count.first, count.second,
                       ctext(fl, quoted(VIdProtect::protectWordsIf(binp->name(), prot))),
                       ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), prot))),
-                      cnum(fl, static_cast<uint32_t>(fl->lineno()))})
+                      lineText(fl)})
                 ->makeStmt());
         m_constructorp->addStmtsp(loopp);
         m_constructorp->addStmtsp(
@@ -3747,7 +3777,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                          {ctext(fl, binp->binsType().binSetEnum()),
                           ctext(fl, quoted(VIdProtect::protectWordsIf(binp->name(), protect))),
                           ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), protect))),
-                          cnum(fl, fl->lineno()), cnum(fl, fl->firstColumn()),
+                          lineText(fl), cnum(fl, fl->firstColumn()),
                           cnum(fl, static_cast<uint32_t>(bins.size()))})
                     ->makeStmt());
             bins.push_back(binp);
@@ -3932,8 +3962,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                          {ctext(fl, binp->binsType().binSetEnum()), ctext(fl, mask),
                           ctext(fl, quoted(VIdProtect::protectWordsIf(binp->name(), prot))),
                           ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), prot))),
-                          cnum(fl, static_cast<uint32_t>(fl->lineno())),
-                          cnum(fl, static_cast<uint32_t>(fl->firstColumn()))})
+                          lineText(fl), cnum(fl, static_cast<uint32_t>(fl->firstColumn()))})
                     ->makeStmt());
             bins.push_back(binp);
         }
@@ -4004,10 +4033,10 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         m_constructorp->addStmtsp(makeCrossCpsCall(
             fl, cpVars,
             itemCall(fl, cxVarp, VCMethod::COVERGROUP_INIT,
-                     {ctext(fl, quoted(hier)), cnum(fl, static_cast<uint32_t>(atLeastValue)),
+                     {typeNameText(fl, "", "." + crossp->name(), hier),
+                      cnum(fl, static_cast<uint32_t>(atLeastValue)),
                       cnum(fl, static_cast<uint32_t>(dims)), ctext(fl, "__Vcx_cps"),
-                      ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), prot))),
-                      cnum(fl, static_cast<uint32_t>(fl->lineno())),
+                      ctext(fl, quoted(VIdProtect::protectIf(fl->filename(), prot))), lineText(fl),
                       cnum(fl, static_cast<uint32_t>(fl->firstColumn()))})));
         const std::vector<AstCoverCrossBin*> bins
             = dynamic ? generateRuntimeCrossBins(crossp, cxVarp, cpVars, dimensions)
@@ -4016,13 +4045,14 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             const std::string page
                 = VIdProtect::protectIf("v_covergroup/" + m_covergroupName, prot);
             m_constructorp->addStmtsp(
-                itemCall(
-                    fl, cxVarp, VCMethod::COVERGROUP_REGISTER_BINS,
-                    {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"), ctext(fl, quoted(page)),
-                     cnum(fl, itemDatabaseWeight(crossp->optionsp())), cnum(fl, m_cgTypeWeight),
-                     m_cgMergeInstances
-                         ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitTrue{}})
-                         : static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitFalse{}})})
+                itemCall(fl, cxVarp, VCMethod::COVERGROUP_REGISTER_BINS,
+                         {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"),
+                          typeNameText(fl, "v_covergroup/", "", page),
+                          cnum(fl, itemDatabaseWeight(crossp->optionsp())),
+                          cnum(fl, m_cgTypeWeight),
+                          m_cgMergeInstances
+                              ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitTrue{}})
+                              : static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitFalse{}})})
                     ->makeStmt());
         }
 
@@ -4247,6 +4277,12 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         AstFunc* const getCoveragep
             = VN_AS(m_memberMap.findMember(m_covergroupp, "get_coverage"), Func);
         FileLine* const typeFl = getCoveragep->fileline();
+        // Static, so of the first variable, as V3LinkParse shares no covergroup of a design
+        // calling get_coverage()
+        VL_RESTORER(m_typeNameVarp);
+        VL_RESTORER(m_lineOffsetVarp);
+        m_typeNameVarp = nullptr;
+        m_lineOffsetVarp = nullptr;
         getCoveragep->addStmtsp(
             new AstAssign{typeFl, new AstVarRef{typeFl, getCoveragep->fvarp(), VAccess::WRITE},
                           typeCoverageCall(typeFl)});
@@ -4258,7 +4294,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         registryp->dtypeSetVoid();  // Opaque receiver; only ever the 'fromp' of the call below
         AstCMethodHard* const callp
             = new AstCMethodHard{fl, registryp, VCMethod::COVERGROUP_TYPE_COVERAGE};
-        callp->addPinsp(ctext(fl, quoted(covergroupProtectedName())));
+        callp->addPinsp(typeNameText(fl, "", "", covergroupProtectedName()));
         callp->addPinsp(newOptionSel(fl, optionVar(true), "weight", VAccess::READ));
         callp->addPinsp(newOptionSel(fl, optionVar(true), "merge_instances", VAccess::READ));
         callp->addPinsp(fileLineDebug(m_covergroupp->fileline()));
@@ -4354,15 +4390,14 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         return refp && refp->classp() == m_covergroupp;
     }
 
-    AstVar* findEmbeddedCovergroupVar() const {
-        if (!m_enclosingClassp) return nullptr;
+    std::vector<AstVar*> findEmbeddedCovergroupVars() const {
+        std::vector<AstVar*> varps;
+        if (!m_enclosingClassp) return varps;
         for (AstNode* const itemp : m_enclosingClassp->memberspList()) {
-            if (AstVar* const varp = VN_CAST(itemp, Var)) {
-                if (isEmbeddedCovergroupVar(varp)) return varp;
-            }
+            AstVar* const varp = VN_CAST(itemp, Var);
+            if (isEmbeddedCovergroupVar(varp)) varps.push_back(varp);
         }
-        // V3LinkParse always creates an implicit variable for an embedded covergroup.
-        return nullptr;  // LCOV_EXCL_LINE
+        return varps;
     }
 
     std::vector<AstNodeAssign*> findCovergroupConstructions() {
@@ -4374,7 +4409,11 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         enclosingNewp->foreach([&](AstNodeAssign* asgnp) {
             const AstNew* const newp = VN_CAST(asgnp->rhsp(), New);
             const AstVarRef* const lhsRefp = VN_CAST(asgnp->lhsp(), VarRef);
-            if (!newp || !lhsRefp || lhsRefp->varp() != m_embeddedVarp) return;
+            if (!newp || !lhsRefp
+                || std::find(m_embeddedVarps.begin(), m_embeddedVarps.end(), lhsRefp->varp())
+                       == m_embeddedVarps.end()) {
+                return;
+            }
             const AstClassRefDType* const refp = VN_CAST(newp->dtypep(), ClassRefDType);
             if (refp && refp->classp() == m_covergroupp) foundps.push_back(asgnp);
         });
@@ -4712,17 +4751,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         enclDTypep->rawPointer(true);
         v3Global.rootp()->typeTablep()->addTypesp(enclDTypep);
         AstVar* const handleVarp
-            = new AstVar{fl, VVarType::MEMBER, "__Vcg_enclosingp", enclDTypep};
-        m_covergroupp->addMembersp(handleVarp);
-        AstVar* const argumentp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vcg_parentp", enclDTypep};
-        argumentp->direction(VDirection::INPUT);
-        argumentp->declDirection(VDirection::INPUT);
-        argumentp->funcLocal(true);
-        argumentp->noReset(true);
-        argumentp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-        m_constructorp->addDeclsp(argumentp);
-        m_constructorp->prependStmtsp(new AstAssign{fl, memberRef(fl, handleVarp, VAccess::WRITE),
-                                                    new AstVarRef{fl, argumentp, VAccess::READ}});
+            = addHiddenArgument(fl, "__Vcg_enclosingp", "__Vcg_parentp", enclDTypep);
 
         // Route each enclosing-member reference through the back-pointer: 'm' -> 'h.m'.
         for (AstVarRef* const refp : refsToRewrite) { rewriteVarRef(refp, handleVarp); }
@@ -4734,9 +4763,47 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             FileLine* const cfl = constructp->fileline();
             AstCExpr* const thisp = new AstCExpr{cfl, "this"};
             thisp->dtypep(enclDTypep);
-            VN_AS(constructp->rhsp(), New)->addArgsp(new AstArg{cfl, argumentp->name(), thisp});
+            VN_AS(constructp->rhsp(), New)->addArgsp(new AstArg{cfl, "__Vcg_parentp", thisp});
         }
         return nullptr;
+    }
+
+    // Add member 'memberName' that the constructor sets from hidden argument 'argName'
+    AstVar* addHiddenArgument(FileLine* fl, const std::string& memberName,
+                              const std::string& argName, AstNodeDType* dtypep) {
+        AstVar* const memberp = new AstVar{fl, VVarType::MEMBER, memberName, dtypep};
+        m_covergroupp->addMembersp(memberp);
+        AstVar* const argumentp = new AstVar{fl, VVarType::BLOCKTEMP, argName, dtypep};
+        argumentp->direction(VDirection::INPUT);
+        argumentp->declDirection(VDirection::INPUT);
+        argumentp->funcLocal(true);
+        argumentp->noReset(true);
+        argumentp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        m_constructorp->addDeclsp(argumentp);
+        m_constructorp->prependStmtsp(new AstAssign{fl, memberRef(fl, memberp, VAccess::WRITE),
+                                                    new AstVarRef{fl, argumentp, VAccess::READ}});
+        return memberp;
+    }
+
+    // Variables that share the covergroup (see V3LinkParse) each construct it with the type
+    // name and source lines of their own covergroup, which is the same as this but for its
+    // position, as the variable's
+    void installSharedCovergroup(const std::vector<AstNodeAssign*>& constructps) {
+        FileLine* const fl = m_covergroupp->fileline();
+        m_typeNameVarp = addHiddenArgument(fl, "__Vcg_typeName", "__Vcg_typeNameArg",
+                                           v3Global.rootp()->findStringDType());
+        m_lineOffsetVarp = addHiddenArgument(fl, "__Vcg_lineOffset", "__Vcg_lineOffsetArg",
+                                             v3Global.rootp()->findUInt32DType());
+        for (AstNodeAssign* const constructp : constructps) {
+            FileLine* const cfl = constructp->fileline();
+            const AstVar* const varp = VN_AS(constructp->lhsp(), VarRef)->varp();
+            AstNew* const newp = VN_AS(constructp->rhsp(), New);
+            newp->addArgsp(
+                new AstArg{cfl, "__Vcg_typeNameArg",
+                           new AstConst{cfl, AstConst::String{}, covergroupTypeName(varp)}});
+            const uint32_t offset = varp->fileline()->lineno() - fl->lineno();
+            newp->addArgsp(new AstArg{cfl, "__Vcg_lineOffsetArg", new AstConst{cfl, offset}});
+        }
     }
 
     void visit(AstClass* nodep) override {
@@ -4744,6 +4811,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         if (nodep->isCovergroup()) {
             VL_RESTORER(m_covergroupp);
             VL_RESTORER(m_embeddedVarp);
+            VL_RESTORER_CLEAR(m_embeddedVarps);
+            VL_RESTORER(m_typeNameVarp);
+            VL_RESTORER(m_lineOffsetVarp);
             VL_RESTORER(m_sampleFuncp);
             VL_RESTORER(m_constructorp);
             VL_RESTORER_CLEAR(m_coverpoints);
@@ -4752,7 +4822,10 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             VL_RESTORER_CLEAR(m_cgOptions);
             VL_RESTORER_CLEAR(m_covergroupName);
             m_covergroupp = nodep;
-            m_embeddedVarp = findEmbeddedCovergroupVar();
+            m_embeddedVarps = findEmbeddedCovergroupVars();
+            m_embeddedVarp = m_embeddedVarps.empty() ? nullptr : m_embeddedVarps.front();
+            m_typeNameVarp = nullptr;
+            m_lineOffsetVarp = nullptr;
             m_covergroupName = covergroupTypeName();
             m_sampleFuncp = nullptr;
             m_constructorp = nullptr;
@@ -4837,6 +4910,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             }
             installEmbeddedEventTriggers(embeddedEventTriggers, constructps);
             if (embeddedEventForkp) installEmbeddedEventFork(embeddedEventForkp, constructps);
+            if (m_embeddedVarps.size() > 1) installSharedCovergroup(constructps);
             processCovergroup();
             moveSampleTemps();
             // Remove lowered coverpoints/crosses from the class - they have been
