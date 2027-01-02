@@ -1787,8 +1787,25 @@ public:
         putnbs(nodep, ".");
         puts(nodep->nameProtect());
     }
+    // A method may drop every other handle to its object, so its receiver must keep a reference.
+    // An automatic local or input keeps one, unless the call itself can write it.
+    static bool receiverBorrowable(const AstNullCheck* nodep) {
+        const AstCMethodCall* const callp = VN_CAST(nodep->backp(), CMethodCall);
+        if (!callp || callp->fromp() != nodep) return true;
+        const AstVarRef* const refp = VN_CAST(nodep->lhsp(), VarRef);
+        if (!refp) return false;
+        const AstVar* const varp = refp->varp();
+        if (!varp->isFuncLocal() || (varp->isIO() && !varp->isInput())) return false;
+        for (const AstNode* argp = callp->argsp(); argp; argp = argp->nextp()) {
+            if (argp->exists([varp](const AstVarRef* rp) { return rp->varp() == varp; })) {
+                return false;
+            }
+        }
+        return true;
+    }
     void visit(AstNullCheck* nodep) override {
-        putns(nodep, m_inCAwait ? "VL_NULL_CHECK_COPY(" : "VL_NULL_CHECK(");
+        const bool copy = m_inCAwait || !receiverBorrowable(nodep);
+        putns(nodep, copy ? "VL_NULL_CHECK_COPY(" : "VL_NULL_CHECK(");
         iterateAndNextConstNull(nodep->lhsp());
         puts(", ");
         putsQuoted(protect(nodep->fileline()->filename()));
